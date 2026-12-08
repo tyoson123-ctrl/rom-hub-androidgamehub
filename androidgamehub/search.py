@@ -1,12 +1,11 @@
+import reimport html as html_lib
 import re
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
 from rom_hub_sdk import SearchProvider, SearchResult
 
 BASE_URL = "https://www.androidgamehub.com"
 
-# Console hub entry pages extracted from the site's "ROMs Hub" navigation menu
 PLATFORM_HUBS: dict[str, str] = {
     "psvita": "/p/roms-vita-p1.html",
     "psp": "/p/free-download-psp-roms-android-gamehub.html",
@@ -44,16 +43,17 @@ PLATFORM_ALIASES: dict[str, str] = {
     "spectrum": "zxspectrum",
 }
 
-# Matches each game object inside `const gD = { "key": { ... } };`
 GD_BLOCK_RE = re.compile(r"const\s+gD\s*=\s*\{(.*?)\n\};", re.DOTALL)
 GD_ENTRY_RE = re.compile(r'"[^"]+"\s*:\s*\{([^}]+)\}')
-FIELD_RE = {
-    "title": re.compile(r'title\s*:\s*"([^"]+)"'),
-    "postUrl": re.compile(r'postUrl\s*:\s*"([^"]+)"'),
-    "filename": re.compile(r'filename\s*:\s*"([^"]+)"'),
-    "size": re.compile(r'size\s*:\s*"([^"]+)"'),
-    "region": re.compile(r'region\s*:\s*"([^"]+)"'),
-}
+TITLE_RE = re.compile(r'title\s*:\s*"([^"]+)"')
+POST_URL_RE = re.compile(r'postUrl\s*:\s*"([^"]+)"')
+
+CARD_RE = re.compile(r"<a\b[^>]*class=\"[^\"]*\brom-card\b[^\"]*\"[^>]*>", re.IGNORECASE)
+HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
+DATA_NAME_RE = re.compile(r'data-name="([^"]+)"', re.IGNORECASE)
+PAGINATION_BLOCK_RE = re.compile(
+    r'<div[^>]*id="pagination"[^>]*>(.*?)</div>', re.DOTALL | re.IGNORECASE
+)
 
 
 def _normalize_platform(platform: str | None) -> str | None:
@@ -64,54 +64,53 @@ def _normalize_platform(platform: str | None) -> str | None:
     return key if key in PLATFORM_HUBS else None
 
 
-def _extract_games_from_html(html: str, platform_slug: str) -> list[dict]:
+def _extract_games_from_html(page_html: str, platform_slug: str) -> list[dict]:
     games: list[dict] = []
 
-    # Primary: parse inline JS `const gD = { ... };` (works without JS execution)
-    gd_match = GD_BLOCK_RE.search(html)
+    # Primary: parse inline JS `const gD = { ... };`
+    gd_match = GD_BLOCK_RE.search(page_html)
     if gd_match:
         for entry_match in GD_ENTRY_RE.finditer(gd_match.group(1)):
             body = entry_match.group(1)
-            title_m = FIELD_RE["title"].search(body)
-            url_m = FIELD_RE["postUrl"].search(body)
+            title_m = TITLE_RE.search(body)
+            url_m = POST_URL_RE.search(body)
             if not title_m or not url_m:
                 continue
 
             games.append(
                 {
-                    "title": title_m.group(1),
-                    "url": urljoin(BASE_URL, url_m.group(1)),
+                    "title": html_lib.unescape(title_m.group(1)),
+                    "url": urljoin(BASE_URL, html_lib.unescape(url_m.group(1))),
                     "platform": platform_slug,
                 }
             )
         if games:
             return games
 
-    # Fallback: parse static `.rom-card` elements if a hub page renders HTML directly
-    soup = BeautifulSoup(html, "html.parser")
-    for card in soup.select("a.rom-card[href]"):
-        title = card.get("data-name") or (
-            card.select_one(".rom-title").get_text(strip=True)
-            if card.select_one(".rom-title")
-            else ""
-        )
-        if not title:
+    # Fallback: parse static `a.rom-card` tags
+    for card_match in CARD_RE.finditer(page_html):
+        tag = card_match.group(0)
+        href_m = HREF_RE.search(tag)
+        name_m = DATA_NAME_RE.search(tag)
+        if not href_m or not name_m:
             continue
         games.append(
             {
-                "title": title,
-                "url": urljoin(BASE_URL, card["href"]),
+                "title": html_lib.unescape(name_m.group(1)),
+                "url": urljoin(BASE_URL, html_lib.unescape(href_m.group(1))),
                 "platform": platform_slug,
             }
         )
     return games
 
 
-def _extract_pagination_urls(html: str, current_url: str) -> list[str]:
-    soup = BeautifulSoup(html, "html.parser")
+def _extract_pagination_urls(page_html: str, current_url: str) -> list[str]:
+    block = PAGINATION_BLOCK_RE.search(page_html)
+    if not block:
+        return []
     urls: list[str] = []
-    for a in soup.select("#pagination a.page-num[href]"):
-        href = urljoin(BASE_URL, a["href"])
+    for href_m in HREF_RE.finditer(block.group(1)):
+        href = urljoin(BASE_URL, html_lib.unescape(href_m.group(1)))
         if href != current_url and href not in urls:
             urls.append(href)
     return urls
@@ -146,7 +145,6 @@ class Search(SearchProvider):
 
             pages_to_parse = [resp.text]
 
-            # Follow pagination when a specific platform is selected
             if target_platform:
                 for page_url in _extract_pagination_urls(resp.text, first_url):
                     if len(results) >= limit:
@@ -155,8 +153,8 @@ class Search(SearchProvider):
                     if page_resp.status_code == 200:
                         pages_to_parse.append(page_resp.text)
 
-            for html in pages_to_parse:
-                for game in _extract_games_from_html(html, plat_slug):
+            for page_html in pages_to_parse:
+                for game in _extract_games_from_html(page_html, plat_slug):
                     if query_lower and query_lower not in game["title"].lower():
                         continue
                     if game["url"] in seen_urls:
