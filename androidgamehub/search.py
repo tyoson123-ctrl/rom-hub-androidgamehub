@@ -1,14 +1,15 @@
+import html as html_lib
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from rom_hub_sdk import SearchProvider, SearchResult
 
 BASE_URL = "https://www.androidgamehub.com"
-SITEMAP_URL = f"{BASE_URL}/sitemap-pages.xml"
+SITEMAP_PAGES_URL = f"{BASE_URL}/sitemap-pages.xml"
 
-LOC_RE = re.compile(r"<loc>(https?://[^<]+)</loc>", re.IGNORECASE)
+LOC_RE = re.compile(r"<loc>\s*(https?://[^<\s]+)\s*</loc>", re.IGNORECASE)
 
-# Skip non-game pages (hubs, guides, download gateway, policies)
+# Skip non-game pages (hubs, guides, download gateway, legal/info pages)
 SKIP_PREFIXES = (
     "roms-",
     "downloading-your-game",
@@ -31,6 +32,27 @@ SKIP_PREFIXES = (
     "disclaimer",
     "contact-us",
 )
+
+PLATFORM_HUBS: dict[str, str] = {
+    "psvita": "/p/roms-vita-p1.html",
+    "psp": "/p/free-download-psp-roms-android-gamehub.html",
+    "ps1": "/p/roms-playstation-1-page-1.html",
+    "ps2": "/p/playstation-2-ps2-roms-download-1.html",
+    "ps3": "/p/playstation-3-ps3-roms-download-1.html",
+    "xbox": "/p/roms-xbox-p1.html",
+    "switch": "/p/roms-nintendo-switch-p1.html",
+    "gamecube": "/p/roms-nintendo-gamecube-page-1.html",
+    "n64": "/p/nd64roms.html",
+    "gba": "/p/game-boy-advance-roms.html",
+    "gbc": "/p/roms-gbc-p1.html",
+    "3ds": "/p/nintendo-3ds-roms-download-decrypted.html",
+    "nds": "/p/roms-nintendo-ds.html",
+    "wii": "/p/nintendo-wii-roms-isos-download-free.html",
+    "genesis": "/p/roms-sega-genesis-p1.html",
+    "mame": "/p/roms-mame.html",
+    "dreamcast": "/p/roms-sega-dreamcast-p1.html",
+    "zxspectrum": "/p/roms-spectrum-p1.html",
+}
 
 PLATFORM_KEYWORDS: dict[str, tuple[str, ...]] = {
     "psvita": ("vita", "psvita"),
@@ -57,13 +79,16 @@ PLATFORM_ALIASES: dict[str, str] = {
     "vita": "psvita",
     "playstationvita": "psvita",
     "playstationportable": "psp",
+    "ppsspp": "psp",
     "psx": "ps1",
     "psone": "ps1",
     "playstation": "ps1",
     "playstation1": "ps1",
     "playstation2": "ps2",
     "playstation3": "ps3",
+    "originalxbox": "xbox",
     "nintendoswitch": "switch",
+    "ns": "switch",
     "gc": "gamecube",
     "gcn": "gamecube",
     "ngc": "gamecube",
@@ -78,16 +103,25 @@ PLATFORM_ALIASES: dict[str, str] = {
     "megadrive": "genesis",
     "md": "genesis",
     "segagenesis": "genesis",
+    "segamegadrive": "genesis",
+    "genesis": "genesis",
     "arcade": "mame",
     "dc": "dreamcast",
     "segadreamcast": "dreamcast",
     "spectrum": "zxspectrum",
+    "zxs": "zxspectrum",
 }
 
 STRIP_SUFFIX_RE = re.compile(
     r"[-_](?:rom|roms|iso|download|free|usa|europe|japan|world|gen|gcn|psp|ps1|ps2|ps3|wii|nds|3ds|gba|gbc|n64|vita|switch|xbox|mame|dc)(?:[-_]\d+)?$",
     re.IGNORECASE,
 )
+
+# Hub-page fallback regexes (used if sitemap is unavailable or empty)
+GD_BLOCK_RE = re.compile(r"(?:const|let|var)\s+gD\s*=\s*\{(.*?)\};", re.DOTALL)
+GD_ENTRY_RE = re.compile(r'["\'][^"\']+["\']\s*:\s*\{([^}]+)\}')
+TITLE_RE = re.compile(r'title\s*:\s*["\']([^"\']+)["\']')
+POST_URL_RE = re.compile(r'postUrl\s*:\s*["\']([^"\']+)["\']')
 
 
 def _normalize_platform(platform: str | None) -> str | None:
@@ -116,7 +150,79 @@ def _slug_to_title(slug: str) -> str:
     return clean.replace("-", " ").replace("_", " ").strip().title() or slug
 
 
+def _extract_locs(xml_text: str) -> list[str]:
+    return [html_lib.unescape(m.group(1).strip()) for m in LOC_RE.finditer(xml_text)]
+
+
 class Search(SearchProvider):
+    def _iter_sitemap_page_urls(self) -> list[str]:
+        """Fetch Blogger's sitemap-pages.xml, following sitemap-index child pages if present."""
+        resp = self.ctx.http.get(SITEMAP_PAGES_URL)
+        if resp.status_code != 200 or not resp.text:
+            return []
+
+        text = resp.text
+        locs = _extract_locs(text)
+        if not locs:
+            return []
+
+        # Blogger splits sitemaps >500 URLs into a <sitemapindex> pointing to ?page=1, ?page=2, ...
+        if "<sitemapindex" in text.lower() or any("sitemap-pages.xml" in u for u in locs):
+            page_urls: list[str] = []
+            for child_url in locs:
+                child_resp = self.ctx.http.get(child_url)
+                if child_resp.status_code == 200 and child_resp.text:
+                    page_urls.extend(_extract_locs(child_resp.text))
+            return page_urls
+
+        return locs
+
+    def _search_hub_fallback(
+        self,
+        query_words: list[str],
+        target_platform: str | None,
+        limit: int,
+    ) -> list[SearchResult]:
+        hubs = (
+            [(target_platform, PLATFORM_HUBS[target_platform])]
+            if target_platform and target_platform in PLATFORM_HUBS
+            else list(PLATFORM_HUBS.items())
+        )
+        results: list[SearchResult] = []
+        seen: set[str] = set()
+
+        for plat_slug, hub_path in hubs:
+            resp = self.ctx.http.get(urljoin(BASE_URL, hub_path))
+            if resp.status_code != 200 or not resp.text:
+                continue
+            gd_match = GD_BLOCK_RE.search(resp.text)
+            if not gd_match:
+                continue
+            for entry_match in GD_ENTRY_RE.finditer(gd_match.group(1)):
+                body = entry_match.group(1)
+                title_m = TITLE_RE.search(body)
+                url_m = POST_URL_RE.search(body)
+                if not title_m or not url_m:
+                    continue
+                title = html_lib.unescape(title_m.group(1))
+                if query_words and not all(w in title.lower() for w in query_words):
+                    continue
+                url = urljoin(BASE_URL, html_lib.unescape(url_m.group(1)))
+                if url in seen:
+                    continue
+                seen.add(url)
+                results.append(
+                    SearchResult(
+                        source_id=urlparse(url).path.lstrip("/"),
+                        title=title,
+                        platform=plat_slug,
+                        url=url,
+                    )
+                )
+                if len(results) >= limit:
+                    return results
+        return results
+
     def search(
         self,
         query: str,
@@ -128,16 +234,11 @@ class Search(SearchProvider):
         if platform and not target_platform:
             return []
 
-        resp = self.ctx.http.get(SITEMAP_URL)
-        if resp.status_code != 200:
-            raise RuntimeError(f"Failed to fetch sitemap (HTTP {resp.status_code})")
-
-
         results: list[SearchResult] = []
         seen: set[str] = set()
 
-        for match in LOC_RE.finditer(resp.text):
-            url = match.group(1).strip()
+        sitemap_urls = self._iter_sitemap_page_urls()
+        for url in sitemap_urls:
             path = urlparse(url).path.lstrip("/")
             if not path.startswith("p/") or not path.endswith(".html"):
                 continue
@@ -167,6 +268,9 @@ class Search(SearchProvider):
                 )
             )
             if len(results) >= limit:
-                break
+                return results
+
+        if not results and not sitemap_urls:
+            return self._search_hub_fallback(query_words, target_platform, limit)
 
         return results

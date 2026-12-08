@@ -12,6 +12,14 @@ DL_BTN_RE = re.compile(
     r'<a\b[^>]*class="[^"]*\b(?:dl-btn|download-btn|btn-download)\b[^"]*"[^>]*>',
     re.IGNORECASE,
 )
+GATEWAY_HREF_RE = re.compile(
+    r'href="([^"]*downloading-your-game[^"]*\?[^"]*url=[^"]+)"',
+    re.IGNORECASE,
+)
+DIRECT_ARCHIVE_RE = re.compile(
+    r'href="(https://[^"]+\.(?:zip|7z|rar|iso|cso|chd|nsp|xci|rvz|gba|nds|3ds|cia|bin|md|z64|vpk))"',
+    re.IGNORECASE,
+)
 HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
 FILENAME_ROW_RE = re.compile(
     r'<span\s+class="label">\s*File\s*Name:\s*</span>\s*<span\s+class="value">([^<]+)</span>',
@@ -40,17 +48,36 @@ class Importer(ImportProvider):
 
         response = self.ctx.http.get(page_url)
         if response.status_code != 200:
-            raise RuntimeError(f"Failed to fetch game page (HTTP {response.status_code})")
+            raise RuntimeError(
+                f"Failed to fetch game page {page_url} (HTTP {response.status_code})"
+            )
         page_html = response.text
 
+        href: str | None = None
+
+        # 1. Check standard download button class
         btn_match = DL_BTN_RE.search(page_html)
-        href_match = HREF_RE.search(btn_match.group(0)) if btn_match else None
-        if not href_match:
-            raise RuntimeError(f"No download button found on {page_url}")
+        if btn_match:
+            href_match = HREF_RE.search(btn_match.group(0))
+            if href_match:
+                href = urljoin(page_url, html_lib.unescape(href_match.group(1)))
 
-        href = urljoin(page_url, html_lib.unescape(href_match.group(1)))
+        # 2. Fallback: find any link pointing to the download gateway
+        if not href:
+            gw_match = GATEWAY_HREF_RE.search(page_html)
+            if gw_match:
+                href = urljoin(page_url, html_lib.unescape(gw_match.group(1)))
+
+        # 3. Fallback: direct archive link on the page
+        if not href:
+            direct_match = DIRECT_ARCHIVE_RE.search(page_html)
+            if direct_match:
+                href = html_lib.unescape(direct_match.group(1))
+
+        if not href:
+            raise RuntimeError(f"No download link found on {page_url}")
+
         query = parse_qs(urlparse(href).query)
-
         if "url" in query and query["url"]:
             file_url = _decode_b64_url(query["url"][0])
             if not file_url:
