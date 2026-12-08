@@ -129,7 +129,9 @@ class Search(SearchProvider):
             return []
 
         resp = self.ctx.http.get(SITEMAP_URL)
-        resp.raise_for_status()
+        if resp.status_code != 200:
+            raise RuntimeError(f"Failed to fetch sitemap (HTTP {resp.status_code})")
+
 
         results: list[SearchResult] = []
         seen: set[str] = set()
