@@ -32,22 +32,28 @@ CONSOLE_ROW_RE = re.compile(
 
 CONSOLE_MAP: dict[str, str] = {
     "psvita": "psvita",
+    "vita": "psvita",
     "playstationvita": "psvita",
     "psp": "psp",
     "playstationportable": "psp",
-    "ps1": "ps1",
-    "psx": "ps1",
-    "playstation": "ps1",
-    "playstation1": "ps1",
+    "ps1": "psx",
+    "psx": "psx",
+    "psone": "psx",
+    "playstation": "psx",
+    "playstation1": "psx",
     "ps2": "ps2",
     "playstation2": "ps2",
     "ps3": "ps3",
     "playstation3": "ps3",
     "xbox": "xbox",
+    "originalxbox": "xbox",
     "switch": "switch",
     "nintendoswitch": "switch",
-    "gamecube": "gamecube",
-    "nintendogamecube": "gamecube",
+    "gc": "ngc",
+    "gcn": "ngc",
+    "ngc": "ngc",
+    "gamecube": "ngc",
+    "nintendogamecube": "ngc",
     "n64": "n64",
     "nintendo64": "n64",
     "gba": "gba",
@@ -56,6 +62,7 @@ CONSOLE_MAP: dict[str, str] = {
     "gameboycolor": "gbc",
     "3ds": "3ds",
     "nintendo3ds": "3ds",
+    "ds": "nds",
     "nds": "nds",
     "nintendods": "nds",
     "wii": "wii",
@@ -65,9 +72,12 @@ CONSOLE_MAP: dict[str, str] = {
     "megadrive": "genesis",
     "segamegadrive": "genesis",
     "mame": "mame",
-    "dreamcast": "dreamcast",
-    "segadreamcast": "dreamcast",
+    "arcade": "mame",
+    "dc": "dc",
+    "dreamcast": "dc",
+    "segadreamcast": "dc",
     "zxspectrum": "zxspectrum",
+    "spectrum": "zxspectrum",
 }
 
 
@@ -86,17 +96,19 @@ def _decode_b64_url(value: str) -> str | None:
     return decoded if decoded.startswith("https://") else None
 
 
+def _normalize_console(value: str) -> str:
+    raw = value.strip().lower()
+    key = re.sub(r"[\s_\-]+", "", raw)
+    return CONSOLE_MAP.get(key, raw)
+
+
 def _resolve_platform(result: SearchResult, page_html: str) -> str:
     if result.platform and result.platform.lower() != "unknown":
-        return result.platform
+        return _normalize_console(result.platform)
 
     console_match = CONSOLE_ROW_RE.search(page_html)
     if console_match:
-        raw = html_lib.unescape(console_match.group(1)).strip().lower()
-        key = re.sub(r"[\s_\-]+", "", raw)
-        if key in CONSOLE_MAP:
-            return CONSOLE_MAP[key]
-        return raw
+        return _normalize_console(html_lib.unescape(console_match.group(1)))
 
     return "genesis"
 
