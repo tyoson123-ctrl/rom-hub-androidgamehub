@@ -29,26 +29,47 @@ PLATFORM_HUBS: dict[str, str] = {
 
 PLATFORM_ALIASES: dict[str, str] = {
     "vita": "psvita",
+    "playstationvita": "psvita",
+    "playstationportable": "psp",
+    "ppsspp": "psp",
     "psx": "ps1",
+    "psone": "ps1",
     "playstation": "ps1",
+    "playstation1": "ps1",
+    "playstation2": "ps2",
+    "playstation3": "ps3",
+    "originalxbox": "xbox",
+    "nintendoswitch": "switch",
+    "ns": "switch",
     "gc": "gamecube",
     "gcn": "gamecube",
     "ngc": "gamecube",
+    "nintendogamecube": "gamecube",
+    "nintendo64": "n64",
+    "gameboyadvance": "gba",
+    "gameboycolor": "gbc",
+    "nintendo3ds": "3ds",
     "ds": "nds",
+    "nintendods": "nds",
+    "nintendowii": "wii",
     "megadrive": "genesis",
     "md": "genesis",
-    "sega-genesis": "genesis",
+    "segagenesis": "genesis",
+    "segamegadrive": "genesis",
+    "genesis": "genesis",
     "arcade": "mame",
     "dc": "dreamcast",
+    "segadreamcast": "dreamcast",
     "spectrum": "zxspectrum",
+    "zxs": "zxspectrum",
 }
 
-GD_BLOCK_RE = re.compile(r"const\s+gD\s*=\s*\{(.*?)\n\};", re.DOTALL)
-GD_ENTRY_RE = re.compile(r'"[^"]+"\s*:\s*\{([^}]+)\}')
-TITLE_RE = re.compile(r'title\s*:\s*"([^"]+)"')
-POST_URL_RE = re.compile(r'postUrl\s*:\s*"([^"]+)"')
+GD_BLOCK_RE = re.compile(r"(?:const|let|var)\s+gD\s*=\s*\{(.*?)\};", re.DOTALL)
+GD_ENTRY_RE = re.compile(r'["\'][^"\']+["\']\s*:\s*\{([^}]+)\}')
+TITLE_RE = re.compile(r'title\s*:\s*["\']([^"\']+)["\']')
+POST_URL_RE = re.compile(r'postUrl\s*:\s*["\']([^"\']+)["\']')
 
-CARD_RE = re.compile(r"<a\b[^>]*class=\"[^\"]*\brom-card\b[^\"]*\"[^>]*>", re.IGNORECASE)
+CARD_RE = re.compile(r'<a\b[^>]*class="[^"]*\brom-card\b[^"]*"[^>]*>', re.IGNORECASE)
 HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
 DATA_NAME_RE = re.compile(r'data-name="([^"]+)"', re.IGNORECASE)
 PAGINATION_BLOCK_RE = re.compile(
@@ -59,15 +80,21 @@ PAGINATION_BLOCK_RE = re.compile(
 def _normalize_platform(platform: str | None) -> str | None:
     if not platform:
         return None
-    key = platform.strip().lower().replace(" ", "")
+    key = re.sub(r"[\s_\-]+", "", platform.strip().lower())
     key = PLATFORM_ALIASES.get(key, key)
     return key if key in PLATFORM_HUBS else None
+
+
+def _matches_query(title: str, query_words: list[str]) -> bool:
+    if not query_words:
+        return True
+    title_lower = title.lower()
+    return all(word in title_lower for word in query_words)
 
 
 def _extract_games_from_html(page_html: str, platform_slug: str) -> list[dict]:
     games: list[dict] = []
 
-    # Primary: parse inline JS `const gD = { ... };`
     gd_match = GD_BLOCK_RE.search(page_html)
     if gd_match:
         for entry_match in GD_ENTRY_RE.finditer(gd_match.group(1)):
@@ -87,7 +114,6 @@ def _extract_games_from_html(page_html: str, platform_slug: str) -> list[dict]:
         if games:
             return games
 
-    # Fallback: parse static `a.rom-card` tags
     for card_match in CARD_RE.finditer(page_html):
         tag = card_match.group(0)
         href_m = HREF_RE.search(tag)
@@ -123,7 +149,7 @@ class Search(SearchProvider):
         platform: str | None,
         limit: int,
     ) -> list[SearchResult]:
-        query_lower = query.strip().lower()
+        query_words = [w for w in query.strip().lower().split() if w]
         results: list[SearchResult] = []
         seen_urls: set[str] = set()
 
@@ -136,6 +162,7 @@ class Search(SearchProvider):
             if target_platform
             else list(PLATFORM_HUBS.items())
         )
+        max_extra_pages = 10 if target_platform else 3
 
         for plat_slug, hub_path in hubs_to_scan:
             first_url = urljoin(BASE_URL, hub_path)
@@ -144,18 +171,14 @@ class Search(SearchProvider):
                 continue
 
             pages_to_parse = [resp.text]
-
-            if target_platform:
-                for page_url in _extract_pagination_urls(resp.text, first_url):
-                    if len(results) >= limit:
-                        break
-                    page_resp = self.ctx.http.get(page_url)
-                    if page_resp.status_code == 200:
-                        pages_to_parse.append(page_resp.text)
+            for page_url in _extract_pagination_urls(resp.text, first_url)[:max_extra_pages]:
+                page_resp = self.ctx.http.get(page_url)
+                if page_resp.status_code == 200:
+                    pages_to_parse.append(page_resp.text)
 
             for page_html in pages_to_parse:
                 for game in _extract_games_from_html(page_html, plat_slug):
-                    if query_lower and query_lower not in game["title"].lower():
+                    if not _matches_query(game["title"], query_words):
                         continue
                     if game["url"] in seen_urls:
                         continue
