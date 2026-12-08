@@ -7,9 +7,7 @@ name = "rom-hub-androidgamehub"
 version = "0.1.0"
 description = "ROM Hub plugin for androidgamehub.com"
 requires-python = ">=3.12"
-dependencies = [
-    "beautifulsoup4>=4.12",
-]
+dependencies = []
 
 [tool.setuptools.packages.find]
 include = ["androidgamehub*"]
