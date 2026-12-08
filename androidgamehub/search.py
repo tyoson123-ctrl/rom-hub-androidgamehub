@@ -1,4 +1,4 @@
-import reimport html as html_lib
+import html as html_lib
 import re
 from urllib.parse import urljoin
 
