@@ -150,6 +150,11 @@ def _slug_to_title(slug: str) -> str:
     return clean.replace("-", " ").replace("_", " ").strip().title() or slug
 
 
+def _dedupe_key(title: str, platform: str) -> tuple[str, str]:
+    norm_title = re.sub(r"[^a-z0-9]+", "", title.lower())
+    return (norm_title, platform.lower())
+
+
 def _extract_locs(xml_text: str) -> list[str]:
     return [html_lib.unescape(m.group(1).strip()) for m in LOC_RE.finditer(xml_text)]
 
@@ -189,7 +194,8 @@ class Search(SearchProvider):
             else list(PLATFORM_HUBS.items())
         )
         results: list[SearchResult] = []
-        seen: set[str] = set()
+        seen_paths: set[str] = set()
+        seen_games: set[tuple[str, str]] = set()
 
         for plat_slug, hub_path in hubs:
             resp = self.ctx.http.get(urljoin(BASE_URL, hub_path))
@@ -208,15 +214,18 @@ class Search(SearchProvider):
                 if query_words and not all(w in title.lower() for w in query_words):
                     continue
                 url = urljoin(BASE_URL, html_lib.unescape(url_m.group(1)))
-                if url in seen:
+                path = urlparse(url).path.lstrip("/")
+                key = _dedupe_key(title, plat_slug)
+                if path.lower() in seen_paths or key in seen_games:
                     continue
-                seen.add(url)
+                seen_paths.add(path.lower())
+                seen_games.add(key)
                 results.append(
                     SearchResult(
-                        source_id=urlparse(url).path.lstrip("/"),
+                        source_id=path,
                         title=title,
                         platform=plat_slug,
-                        url=url,
+                        url=f"{BASE_URL}/{path}",
                     )
                 )
                 if len(results) >= limit:
@@ -235,12 +244,14 @@ class Search(SearchProvider):
             return []
 
         results: list[SearchResult] = []
-        seen: set[str] = set()
+        seen_paths: set[str] = set()
+        seen_games: set[tuple[str, str]] = set()
 
         sitemap_urls = self._iter_sitemap_page_urls()
         for url in sitemap_urls:
             path = urlparse(url).path.lstrip("/")
-            if not path.startswith("p/") or not path.endswith(".html"):
+            path_lower = path.lower()
+            if not path_lower.startswith("p/") or not path_lower.endswith(".html"):
                 continue
 
             slug = path[2:-5]
@@ -255,16 +266,20 @@ class Search(SearchProvider):
             if target_platform and detected_plat != target_platform:
                 continue
 
-            if url in seen:
+            title = _slug_to_title(slug)
+            game_key = _dedupe_key(title, detected_plat)
+            if path_lower in seen_paths or game_key in seen_games:
                 continue
-            seen.add(url)
+
+            seen_paths.add(path_lower)
+            seen_games.add(game_key)
 
             results.append(
                 SearchResult(
                     source_id=path,
-                    title=_slug_to_title(slug),
+                    title=title,
                     platform=detected_plat,
-                    url=url,
+                    url=f"{BASE_URL}/{path}",
                 )
             )
             if len(results) >= limit:

@@ -25,6 +25,50 @@ FILENAME_ROW_RE = re.compile(
     r'<span\s+class="label">\s*File\s*Name:\s*</span>\s*<span\s+class="value">([^<]+)</span>',
     re.IGNORECASE,
 )
+CONSOLE_ROW_RE = re.compile(
+    r'<span\s+class="label">\s*Console:\s*</span>\s*<span\s+class="value">([^<]+)</span>',
+    re.IGNORECASE,
+)
+
+CONSOLE_MAP: dict[str, str] = {
+    "psvita": "psvita",
+    "playstationvita": "psvita",
+    "psp": "psp",
+    "playstationportable": "psp",
+    "ps1": "ps1",
+    "psx": "ps1",
+    "playstation": "ps1",
+    "playstation1": "ps1",
+    "ps2": "ps2",
+    "playstation2": "ps2",
+    "ps3": "ps3",
+    "playstation3": "ps3",
+    "xbox": "xbox",
+    "switch": "switch",
+    "nintendoswitch": "switch",
+    "gamecube": "gamecube",
+    "nintendogamecube": "gamecube",
+    "n64": "n64",
+    "nintendo64": "n64",
+    "gba": "gba",
+    "gameboyadvance": "gba",
+    "gbc": "gbc",
+    "gameboycolor": "gbc",
+    "3ds": "3ds",
+    "nintendo3ds": "3ds",
+    "nds": "nds",
+    "nintendods": "nds",
+    "wii": "wii",
+    "nintendowii": "wii",
+    "genesis": "genesis",
+    "segagenesis": "genesis",
+    "megadrive": "genesis",
+    "segamegadrive": "genesis",
+    "mame": "mame",
+    "dreamcast": "dreamcast",
+    "segadreamcast": "dreamcast",
+    "zxspectrum": "zxspectrum",
+}
 
 
 def _decode_b64_url(value: str) -> str | None:
@@ -42,6 +86,21 @@ def _decode_b64_url(value: str) -> str | None:
     return decoded if decoded.startswith("https://") else None
 
 
+def _resolve_platform(result: SearchResult, page_html: str) -> str:
+    if result.platform and result.platform.lower() != "unknown":
+        return result.platform
+
+    console_match = CONSOLE_ROW_RE.search(page_html)
+    if console_match:
+        raw = html_lib.unescape(console_match.group(1)).strip().lower()
+        key = re.sub(r"[\s_\-]+", "", raw)
+        if key in CONSOLE_MAP:
+            return CONSOLE_MAP[key]
+        return raw
+
+    return "genesis"
+
+
 class Importer(ImportProvider):
     def plan(self, result: SearchResult) -> FetchPlan:
         page_url = result.url or urljoin(f"{BASE_URL}/", result.source_id.lstrip("/"))
@@ -55,20 +114,17 @@ class Importer(ImportProvider):
 
         href: str | None = None
 
-        # 1. Check standard download button class
         btn_match = DL_BTN_RE.search(page_html)
         if btn_match:
             href_match = HREF_RE.search(btn_match.group(0))
             if href_match:
                 href = urljoin(page_url, html_lib.unescape(href_match.group(1)))
 
-        # 2. Fallback: find any link pointing to the download gateway
         if not href:
             gw_match = GATEWAY_HREF_RE.search(page_html)
             if gw_match:
                 href = urljoin(page_url, html_lib.unescape(gw_match.group(1)))
 
-        # 3. Fallback: direct archive link on the page
         if not href:
             direct_match = DIRECT_ARCHIVE_RE.search(page_html)
             if direct_match:
@@ -89,13 +145,15 @@ class Importer(ImportProvider):
         fn_match = FILENAME_ROW_RE.search(page_html)
         page_filename = html_lib.unescape(fn_match.group(1).strip()) if fn_match else None
         filename = url_filename or page_filename or f"{result.title}.zip"
+        platform = _resolve_platform(result, page_html)
 
         return FetchPlan(
+            platform=platform,
             files=[
                 FetchFile(
                     url=file_url,
                     filename=filename,
                     headers={"Referer": f"{BASE_URL}/"},
                 )
-            ]
+            ],
         )
