@@ -1,0 +1,21 @@
+[plugin]
+slug = "androidgamehub"
+name = "Android GameHub"
+version = "0.1.0"
+rpp_version = "1"
+license = "MIT"
+
+[capabilities]
+search = "androidgamehub.search:Search"
+importer = "androidgamehub.importer:Importer"
+
+[permissions]
+network = [
+    "www.androidgamehub.com",
+    "androidgamehub.com",
+    "downloads.romspedia.com",
+    "dl.romsretro.com",
+    "dlq.romsretro.com",
+    "archive.org",
+]
+romm_api = []
