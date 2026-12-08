@@ -1,11 +1,22 @@
 import base64
+import html as html_lib
+import re
 from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
-from bs4 import BeautifulSoup
 from rom_hub_sdk import FetchFile, FetchPlan, ImportProvider, SearchResult
 
 BASE_URL = "https://www.androidgamehub.com"
+
+DL_BTN_RE = re.compile(
+    r'<a\b[^>]*class="[^"]*\b(?:dl-btn|download-btn|btn-download)\b[^"]*"[^>]*>',
+    re.IGNORECASE,
+)
+HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
+FILENAME_ROW_RE = re.compile(
+    r'<span\s+class="label">\s*File\s*Name:\s*</span>\s*<span\s+class="value">([^<]+)</span>',
+    re.IGNORECASE,
+)
 
 
 def _decode_b64_url(value: str) -> str | None:
@@ -23,47 +34,32 @@ def _decode_b64_url(value: str) -> str | None:
     return decoded if decoded.startswith("https://") else None
 
 
-def _extract_filename_from_page(soup: BeautifulSoup) -> str | None:
-    """Read the `File Name:` row from `.info-grid` if present."""
-    for row in soup.select(".info-grid .info-row"):
-        label = row.select_one(".label")
-        value = row.select_one(".value")
-        if label and value and label.get_text(strip=True).lower().startswith("file name"):
-            name = value.get_text(strip=True)
-            if name:
-                return name
-    return None
-
-
 class Importer(ImportProvider):
     def plan(self, result: SearchResult) -> FetchPlan:
         page_url = result.url or urljoin(f"{BASE_URL}/", result.source_id.lstrip("/"))
 
         response = self.ctx.http.get(page_url)
         response.raise_for_status()
+        page_html = response.text
 
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        btn = soup.select_one("a.dl-btn[href], a.download-btn[href], a.btn-download[href]")
-        if not btn or not btn.get("href"):
+        btn_match = DL_BTN_RE.search(page_html)
+        href_match = HREF_RE.search(btn_match.group(0)) if btn_match else None
+        if not href_match:
             raise RuntimeError(f"No download button found on {page_url}")
 
-        href = urljoin(page_url, btn["href"])
-        parsed_href = urlparse(href)
-        query = parse_qs(parsed_href.query)
+        href = urljoin(page_url, html_lib.unescape(href_match.group(1)))
+        query = parse_qs(urlparse(href).query)
 
-        # Unwrap `/p/downloading-your-game_*.html?url=<base64>`
         if "url" in query and query["url"]:
             file_url = _decode_b64_url(query["url"][0])
             if not file_url:
                 raise RuntimeError(f"Failed to decode download URL on {page_url}")
         else:
-            # Fallback if a page links directly to the archive
             file_url = href
 
-        # Prefer the real filename from the URL path, falling back to the page metadata
         url_filename = unquote(PurePosixPath(urlparse(file_url).path).name)
-        page_filename = _extract_filename_from_page(soup)
+        fn_match = FILENAME_ROW_RE.search(page_html)
+        page_filename = html_lib.unescape(fn_match.group(1).strip()) if fn_match else None
         filename = url_filename or page_filename or f"{result.title}.zip"
 
         return FetchPlan(
