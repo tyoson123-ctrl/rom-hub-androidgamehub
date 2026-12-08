@@ -39,7 +39,8 @@ class Importer(ImportProvider):
         page_url = result.url or urljoin(f"{BASE_URL}/", result.source_id.lstrip("/"))
 
         response = self.ctx.http.get(page_url)
-        response.raise_for_status()
+        if response.status_code != 200:
+            raise RuntimeError(f"Failed to fetch game page (HTTP {response.status_code})")
         page_html = response.text
 
         btn_match = DL_BTN_RE.search(page_html)
