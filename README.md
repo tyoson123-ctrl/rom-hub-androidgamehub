@@ -13,16 +13,16 @@ A [ROM Hub](https://github.com/BlizzHacker/rom-hub) (RPP v1) search and import p
 
 ## Supported Platforms
 
-`psvita`, `psp`, `psx`, `ps2`, `ps3`, `xbox`, `switch`, `ngc`, `n64`, `gba`, `gbc`, `3ds`, `nds`, `wii`, `genesis`, `mame`, `dc`, `zxspectrum`
+`psvita`, `psp`, `psx`, `ps2`, `ps3`, `xbox`, `switch`, `ngc`, `n64`, `snes`, `nes`, `gba`, `gbc`, `3ds`, `nds`, `wii`, `genesis`, `mame`, `dc`, `zxspectrum`
 
-Platform slugs are normalized to align with RomM folder conventions (e.g., `ps1` -> `psx`, `gc`/`gcn` -> `ngc`, `dreamcast` -> `dc`).
+Platform slugs are normalized to align with RomM folder conventions (e.g., `ps1` -> `psx`, `gc`/`gcn` -> `ngc`, `dreamcast` -> `dc`, `super-nintendo` -> `snes`).
 
 ## Installation
 
 Install directly from a pinned release tag using the ROM Hub CLI:
 
 ```bash
-rom-hub plugin install https://github.com/tyoson123-ctrl/rom-hub-androidgamehub --ref v0.2.2
+rom-hub plugin install https://github.com/tyoson123-ctrl/rom-hub-androidgamehub --ref v0.2.3
 ```
 
 No API key or configuration is required.
