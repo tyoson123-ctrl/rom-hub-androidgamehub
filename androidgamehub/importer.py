@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from rom_hub_sdk import FetchFile, FetchPlan, ImportProvider, SearchResult
 
+from androidgamehub.platforms import normalize_console
+
 BASE_URL = "https://www.androidgamehub.com"
 
 DL_BTN_RE = re.compile(
@@ -17,7 +19,7 @@ GATEWAY_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 DIRECT_ARCHIVE_RE = re.compile(
-    r'href="(https://[^"]+\.(?:zip|7z|rar|iso|cso|chd|nsp|xci|rvz|gba|nds|3ds|cia|bin|md|z64|vpk))"',
+    r'href="(https://[^"]+\.(?:zip|7z|rar|iso|cso|chd|nsp|xci|rvz|gba|nds|3ds|cia|bin|md|sfc|smc|nes|z64|vpk))"',
     re.IGNORECASE,
 )
 HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
@@ -29,56 +31,6 @@ CONSOLE_ROW_RE = re.compile(
     r'<span\s+class="label">\s*Console:\s*</span>\s*<span\s+class="value">([^<]+)</span>',
     re.IGNORECASE,
 )
-
-CONSOLE_MAP: dict[str, str] = {
-    "psvita": "psvita",
-    "vita": "psvita",
-    "playstationvita": "psvita",
-    "psp": "psp",
-    "playstationportable": "psp",
-    "ps1": "psx",
-    "psx": "psx",
-    "psone": "psx",
-    "playstation": "psx",
-    "playstation1": "psx",
-    "ps2": "ps2",
-    "playstation2": "ps2",
-    "ps3": "ps3",
-    "playstation3": "ps3",
-    "xbox": "xbox",
-    "originalxbox": "xbox",
-    "switch": "switch",
-    "nintendoswitch": "switch",
-    "gc": "ngc",
-    "gcn": "ngc",
-    "ngc": "ngc",
-    "gamecube": "ngc",
-    "nintendogamecube": "ngc",
-    "n64": "n64",
-    "nintendo64": "n64",
-    "gba": "gba",
-    "gameboyadvance": "gba",
-    "gbc": "gbc",
-    "gameboycolor": "gbc",
-    "3ds": "3ds",
-    "nintendo3ds": "3ds",
-    "ds": "nds",
-    "nds": "nds",
-    "nintendods": "nds",
-    "wii": "wii",
-    "nintendowii": "wii",
-    "genesis": "genesis",
-    "segagenesis": "genesis",
-    "megadrive": "genesis",
-    "segamegadrive": "genesis",
-    "mame": "mame",
-    "arcade": "mame",
-    "dc": "dc",
-    "dreamcast": "dc",
-    "segadreamcast": "dc",
-    "zxspectrum": "zxspectrum",
-    "spectrum": "zxspectrum",
-}
 
 
 def _decode_b64_url(value: str) -> str | None:
@@ -96,21 +48,27 @@ def _decode_b64_url(value: str) -> str | None:
     return decoded if decoded.startswith("https://") else None
 
 
-def _normalize_console(value: str) -> str:
-    raw = value.strip().lower()
-    key = re.sub(r"[\s_\-]+", "", raw)
-    return CONSOLE_MAP.get(key, raw)
-
-
-def _resolve_platform(result: SearchResult, page_html: str) -> str:
+def _resolve_platform(result: SearchResult, page_html: str, filename: str = "") -> str:
     if result.platform and result.platform.lower() != "unknown":
-        return _normalize_console(result.platform)
+        normalized = normalize_console(result.platform)
+        if normalized:
+            return normalized
 
     console_match = CONSOLE_ROW_RE.search(page_html)
     if console_match:
-        return _normalize_console(html_lib.unescape(console_match.group(1)))
+        normalized = normalize_console(html_lib.unescape(console_match.group(1)))
+        if normalized:
+            return normalized
 
-    return "genesis"
+    ext = PurePosixPath(filename).suffix.lower()
+    if ext in {".sfc", ".smc"}:
+        return "snes"
+    if ext == ".nes":
+        return "nes"
+    if ext in {".md", ".gen"}:
+        return "genesis"
+
+    raise RuntimeError(f"Could not determine platform for {result.title}")
 
 
 class Importer(ImportProvider):
@@ -157,7 +115,7 @@ class Importer(ImportProvider):
         fn_match = FILENAME_ROW_RE.search(page_html)
         page_filename = html_lib.unescape(fn_match.group(1).strip()) if fn_match else None
         filename = url_filename or page_filename or f"{result.title}.zip"
-        platform = _resolve_platform(result, page_html)
+        platform = _resolve_platform(result, page_html, filename)
 
         return FetchPlan(
             platform=platform,
